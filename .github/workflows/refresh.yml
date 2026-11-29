@@ -1,0 +1,32 @@
+name: Refresh OFAC lists
+on:
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the six files from Treasury
+        run: |
+          set -eu
+          T=$(mktemp -d)
+          for f in SDN.CSV ALT.CSV SDN_COMMENTS.CSV CONS_PRIM.CSV CONS_ALT.CSV CONS_COMMENTS.CSV; do
+            curl -sSfL --retry 5 --retry-delay 10 -o "$T/$f" -D "$T/$f.h" "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/$f"
+          done
+          # A short SDN file is a cut download: never published.
+          test "$(wc -l < "$T/SDN.CSV")" -gt 5000
+          LM=$(grep -i '^last-modified:' "$T/SDN.CSV.h" | tail -1 | cut -d' ' -f2- | tr -d '\r')
+          PUB=$(date -u -d "$LM" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || true)
+          for f in SDN.CSV ALT.CSV SDN_COMMENTS.CSV CONS_PRIM.CSV CONS_ALT.CSV CONS_COMMENTS.CSV; do cp "$T/$f" "data/$f"; done
+          printf '{"fetchedAt":"%s","publishedAt":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$PUB" > data/meta.json
+      - name: Save
+        run: |
+          git config user.name "odyrel-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data
+          git commit -m "OFAC lists $(date -u +%Y-%m-%d)" -q || true
+          git push -q
